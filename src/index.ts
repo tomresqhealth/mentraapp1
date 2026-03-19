@@ -1,114 +1,80 @@
-/**
- * MentraOS Camera App - Fullstack Entry Point
- *
- * Uses Bun.serve() with HTML imports for the frontend
- * and Hono-based AppServer for the backend + MentraOS SDK.
- */
+import { AppServer, AppSession, TranscriptionData, ButtonPress } from '@mentra/sdk';
+import { GoogleGenerativeAI } from "@google/generative-ai";
+import dotenv from 'dotenv';
 
-import { CameraApp } from "./server/CameraApp";
-import { api } from "./server/routes/routes";
-import { createMentraAuthRoutes } from "@mentra/sdk";
-import indexHtml from "./frontend/index.html";
+dotenv.config();
 
-// Configuration from environment
-const PORT = parseInt(process.env.PORT || "3000", 10);
-const PACKAGE_NAME = process.env.PACKAGE_NAME;
-const API_KEY = process.env.MENTRAOS_API_KEY;
-const COOKIE_SECRET = process.env.COOKIE_SECRET || API_KEY;
-
-// Validate required environment variables
-if (!PACKAGE_NAME) {
-  console.error("PACKAGE_NAME environment variable is not set");
-  process.exit(1);
-}
-
-if (!API_KEY) {
-  console.error("MENTRAOS_API_KEY environment variable is not set");
-  process.exit(1);
-}
-
-console.log("📸 Starting Camera App\n");
-console.log(`   Package: ${PACKAGE_NAME}`);
-console.log(`   Port: ${PORT}`);
-console.log("");
-
-// Initialize App (extends Hono via AppServer)
-const app = new CameraApp({
-  packageName: PACKAGE_NAME,
-  apiKey: API_KEY,
-  port: PORT,
-  cookieSecret: COOKIE_SECRET,
+// Initialize Gemini 3.1 Pro 
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
+const model = genAI.getGenerativeModel({
+  model: "gemini-3.1-pro-preview",
+  systemInstruction: 
+    "You are a helpful assistant for a user wearing Mentra Live smart glasses. " +
+    "You have no screen; your responses MUST be concise and optimized for spoken audio. " +
+    "Always use Google Search for factual queries. Prioritize deep reasoning.",
 });
 
-// Mount Mentra auth routes for frontend token exchange
-app.route(
-  "/api/mentra/auth",
-  createMentraAuthRoutes({
-    apiKey: API_KEY,
-    packageName: PACKAGE_NAME,
-    cookieSecret: COOKIE_SECRET || "",
-  }),
-);
+class TomGeminiApp extends AppServer {
+  private activeChats = new Map<string, any>();
 
-// Mount API routes
-// @ts-ignore - Hono type compatibility
-app.route("/api", api);
+  protected async onSession(session: AppSession, sessionId: string, userId: string) {
+    session.logger.info(`Session started for Tom: ${userId}`);
+    await session.audio.speak("Gemini 3.1 Pro is online. Thinking and Search are active.");
 
-// Start the SDK app (registers SDK routes, checks version)
-await app.start();
+    const chat = model.startChat({
+      generationConfig: {
+        thinkingLevel: "HIGH", // This enables the 'Deep Thinking' you wanted
+        temperature: 1.0,
+      },
+      tools: [{ googleSearch: {} }], // This enables live web grounding
+    });
+    this.activeChats.set(sessionId, chat);
 
-console.log(`✅ Camera app running at http://localhost:${PORT}`);
-console.log(`   • Webview: http://localhost:${PORT}`);
-console.log(`   • API: http://localhost:${PORT}/api/health`);
-console.log("");
+    // Listen for your voice prompts
+    session.events.onTranscription(async (data: TranscriptionData) => {
+      if (!data.isFinal) return;
+      await this.processQuery(session, sessionId, data.text);
+    });
 
-// Determine environment
-const isDevelopment = process.env.NODE_ENV === "development";
+    // Listen for the main button press to take a photo
+    session.events.onButtonPress(async (data: ButtonPress) => {
+      if (data.buttonId === 'main' && data.pressType === 'short') {
+        await session.audio.speak("Analyzing view...");
+        const photo = await session.camera.requestPhoto({ size: "large" });
+        await this.processQuery(session, sessionId, "What am I looking at?", photo.buffer);
+      }
+    });
+  }
 
-// Serve static assets
-const publicPath = `${process.cwd()}/src/public/assets`;
+  private async processQuery(session: AppSession, sessionId: string, text: string, imageBuffer?: Buffer) {
+    const chat = this.activeChats.get(sessionId);
+    if (!chat) return;
 
-// Start Bun server with HMR support
-Bun.serve({
-  port: PORT,
-  idleTimeout: 120, // 2 minutes for SSE connections
-  development: isDevelopment && {
-    hmr: true,
-    console: true,
-  },
-  routes: {
-    // Serve the React frontend at root
-    "/": indexHtml,
-    "/webview": indexHtml,
-    "/webview/*": indexHtml,
-  },
-  fetch(request) {
-    const url = new URL(request.url);
+    try {
+      const parts: any[] = [{ text }];
+      if (imageBuffer) {
+        parts.push({
+          inlineData: { mimeType: "image/jpeg", data: imageBuffer.toString('base64') }
+        });
+      }
 
-    // Serve static assets from /assets/
-    if (url.pathname.startsWith("/assets/")) {
-      const filePath = `${publicPath}${url.pathname.replace("/assets", "")}`;
-      const file = Bun.file(filePath);
-      return new Response(file);
+      const result = await chat.sendMessage(parts);
+      await session.audio.speak(result.response.text());
+    } catch (error) {
+      session.logger.error("Gemini Error:", error);
+      await session.audio.speak("I hit a snag while thinking. Try again.");
     }
+  }
 
-    // Handle all other requests through Hono app
-    return app.fetch(request);
-  },
+  protected async onStop(sessionId: string) {
+    this.activeChats.delete(sessionId);
+  }
+}
+
+const server = new TomGeminiApp({
+  packageName: process.env.PACKAGE_NAME!,
+  apiKey: process.env.MENTRAOS_API_KEY!,
+  port: parseInt(process.env.PORT || '3000'),
 });
 
-if (isDevelopment) {
-  console.log(`🔥 HMR enabled for development`);
-}
-console.log("");
-
-// Graceful shutdown
-const shutdown = async () => {
-  console.log("\n🛑 Shutting down Camera App...");
-  await app.stop();
-  console.log("👋 Goodbye!");
-  process.exit(0);
-};
-
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+server.start();
