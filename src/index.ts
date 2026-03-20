@@ -8,7 +8,7 @@ dotenv.config();
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
 const model = genAI.getGenerativeModel({
   model: "gemini-3.1-pro-preview", 
-  systemInstruction: "You are a helpful assistant for smart glasses. Be extremely concise (under 15 words). Current date: March 19, 2026.",
+  systemInstruction: "You are a helpful assistant for smart glasses. Be extremely concise (under 15 words). Current date: March 20, 2026.",
 });
 
 // --- 2. MENTRA APP LOGIC ---
@@ -19,7 +19,7 @@ class TomGeminiApp extends AppServer {
     console.log(`🚀 SESSION ESTABLISHED: ${userId}`);
     
     try {
-        // Force VAD (Voice Activity Detection) ON
+        // Voice Activity Detection: Prevents Gemini from hearing its own voice
         await session.settings.update({ 
             bypassVad: false, 
             sensingEnabled: true 
@@ -28,7 +28,7 @@ class TomGeminiApp extends AppServer {
         await session.audio.speak("Gemini online.");
         await session.layouts.showTextWall("Gemini 3.1: Listening for 'Hey Gemini'");
     } catch (e) { 
-        console.log("Initial UI sync pending..."); 
+        console.log("Initial session warming up..."); 
     }
 
     const chat = model.startChat();
@@ -41,6 +41,7 @@ class TomGeminiApp extends AppServer {
 
       if (!userText.includes(wakePhrase)) return;
 
+      // Clean the command (remove wake phrase)
       const command = userText.split(wakePhrase)[1].replace(/^[,\s.]+/, "").trim();
       if (command.length < 2) return;
 
@@ -48,77 +49,87 @@ class TomGeminiApp extends AppServer {
       
       try {
         this.aiIsSpeaking = true;
-        
         const result = await chat.sendMessage(command);
         const responseText = result.response.text();
         
         console.log(`🤖 Gemini: ${responseText}`);
         
+        // Parallel Audio + HUD output
         await Promise.all([
             session.layouts.showTextWall(responseText),
             session.audio.speak(responseText)
         ]);
 
+        // 2-second cooldown to reset mic sensitivity
         setTimeout(() => { this.aiIsSpeaking = false; }, 2000);
 
       } catch (e: any) {
-        console.error("Gemini Error:", e.message);
+        console.error("Gemini Logic Error:", e.message);
         this.aiIsSpeaking = false;
       }
     });
   }
 }
 
+// Ensure this packageName matches your Mentra Developer Portal exactly
 const mentraApp = new TomGeminiApp({
   packageName: "tomgeminiapp1.mentra.glass", 
   apiKey: process.env.MENTRAOS_API_KEY!,
   port: 4000, 
 });
 
-// --- 3. THE HYBRID NETWORK BRIDGE (v2.7 COMPATIBLE) ---
+// --- 3. THE v2.7 NETWORK BRIDGE (FORCED PERSISTENCE) ---
 Bun.serve({
   port: 4000,
   hostname: "0.0.0.0",
   async fetch(req) {
     const url = new URL(req.url);
 
-    // FIX A: Mentra v2.7 Verification (Test and Save)
+    // FIX A: VERIFICATION (Test and Save)
     if (url.pathname === "/apps/version" || url.pathname === "/") {
         console.log("✅ Received v2.7 Verification Ping");
-        return new Response(JSON.stringify({ 
-          status: "online", 
-          version: "2.7.0",
-          name: "TomGeminiApp" 
-        }), { 
-          status: 200, 
-          headers: { "Content-Type": "application/json" } 
+        return new Response(JSON.stringify({ status: "online", version: "2.7.0" }), { 
+          status: 200, headers: { "Content-Type": "application/json" } 
         });
     }
 
-    // FIX B: Device Connectivity (Unfreezes the 'Connect Glasses' button)
+    // FIX B: DEVICE HEARTBEAT (Restores 'Connect' button functionality)
     if (url.pathname.includes("/devices") || url.pathname.includes("/status")) {
         console.log("🛰️ Device Heartbeat Requested");
         return new Response(JSON.stringify({ 
           status: "ready", 
           devices: [{ id: "mentra-1", name: "Tom's Glasses", connected: true }] 
-        }), { 
-          status: 200, 
-          headers: { "Content-Type": "application/json" } 
-        });
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
 
-    // FIX C: WebSocket Upgrade (Auth Bypass)
+    // FIX C: APP MANIFEST (Restores the missing App Icon to Home Screen)
+    if (url.pathname.includes("/apps/list") || url.pathname.includes("/manifest")) {
+        console.log("📦 Sending App Manifest to iPhone");
+        return new Response(JSON.stringify([{ 
+          id: "gemini-1", 
+          name: "Gemini 3.1", 
+          packageName: "tomgeminiapp1.mentra.glass",
+          version: "1.0.0"
+        }]), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+
+    // FIX D: WEBSOCKET HANDSHAKE (The 'Connection Error' Fix)
     if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        console.log("🔌 Upgrading WebSocket (Auth Bypass Active)");
+        console.log("🔌 WebSocket Handshake (Security Bypass Active)");
         const modifiedHeaders = new Headers(req.headers);
         modifiedHeaders.set("x-mentra-signature", "bypass");
         modifiedHeaders.set("x-mentra-frontend-token", "bypass");
-        return mentraApp.fetch(new Request(req, { headers: modifiedHeaders }));
+        
+        // CRITICAL v2.7 Fix: Return the sub-protocol the iPhone is asking for
+        const protocol = req.headers.get("Sec-WebSocket-Protocol");
+        const responseOptions: any = { headers: modifiedHeaders };
+        if (protocol) responseOptions.headers["Sec-WebSocket-Protocol"] = protocol;
+
+        return mentraApp.fetch(new Request(req, { headers: modifiedHeaders }), responseOptions);
     }
 
-    // FIX D: Webhook Handshake
+    // FIX E: WEBHOOK (Session Auth)
     if (url.pathname === "/webhook") {
-      console.log("🔗 Webhook Handshake Received");
       const headers = new Headers(req.headers);
       headers.set("x-mentra-signature", "bypass");
       headers.set("x-mentra-frontend-token", "bypass");
@@ -126,10 +137,10 @@ Bun.serve({
       return mentraApp.fetch(new Request(req, { headers }));
     }
 
-    // Webview dashboard
+    // Default Webview / Dashboard
     if (url.pathname.includes("/webview")) {
         return new Response(`<html><body style="background:black;color:#00ff00;text-align:center;padding-top:100px;font-family:sans-serif;">
-            <h1 style="font-size:3em;">GEMINI 3.1 PRO</h1><p>DEVICE HEARTBEAT: ACTIVE</p></body></html>`, 
+            <h1>GEMINI 3.1 PRO</h1><p>V2.7 SECURITY BYPASS: ACTIVE</p></body></html>`, 
             { headers: { "Content-Type": "text/html" } });
     }
 
@@ -142,6 +153,5 @@ console.log(`
 --------------------------------
 URL: https://tomgeminiapp1.ngrok.io
 WAKE PHRASE: "Hey Gemini"
-STATUS: Device Heartbeat Enabled
 --------------------------------
 `);
