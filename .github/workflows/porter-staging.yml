@@ -3,6 +3,8 @@
         branches:
             - staging
 name: Deploy to camera-photo-staging
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
     porter-deploy:
         runs-on: ubuntu-latest

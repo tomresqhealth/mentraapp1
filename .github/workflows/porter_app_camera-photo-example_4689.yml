@@ -3,6 +3,8 @@
         branches:
             - roger-old-main
 name: Deploy to camera-photo-example
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
     porter-deploy:
         runs-on: ubuntu-latest

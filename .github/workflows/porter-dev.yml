@@ -3,6 +3,8 @@
         branches:
             - dev
 name: Deploy to camera-photo-dev
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
     porter-deploy:
         runs-on: ubuntu-latest
