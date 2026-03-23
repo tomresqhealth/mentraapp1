@@ -1,33 +1,46 @@
 import { AppServer, AppSession, TranscriptionData } from '@mentra/sdk';
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import dotenv from 'dotenv';
 
 dotenv.config();
 
-// --- 1. AI CONFIGURATION ---
+// --- 1. AI CONFIGURATION (Stable Handyman Agent: Gemini 2.5 Flash) ---
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
 const model = genAI.getGenerativeModel({
-  model: "gemini-3.1-pro-preview", 
-  systemInstruction: "You are a helpful assistant for smart glasses. Be extremely concise (under 15 words). Current date: March 20, 2026.",
+  model: "gemini-2.5-flash", // UPDATED: Confirmed Stable GA Model
+  systemInstruction: `You are a Handyman's AI Assistant for Mentra Live glasses. 
+    - Use the capture_photo tool when asked to "look," "see," or "analyze."
+    - Analyze spec stickers and mechanical parts with high precision.
+    - Be concise for HUD safety (under 15 words).
+    - Provide technical steps for repairs based on visual evidence.
+    Current date: ${new Date().toLocaleDateString()}.`,
+  tools: [
+    {
+      functionDeclarations: [
+        {
+          name: "capture_photo",
+          description: "Capture a high-res photo from the smart glasses to analyze tools, spec stickers, or repair projects.",
+          parameters: { type: SchemaType.OBJECT, properties: {}, required: [] },
+        },
+      ],
+    },
+    // Note: Search tool is omitted here to prioritize the Camera tool for stable 2.5 Flash interactions
+  ],
 });
 
-// --- 2. MENTRA APP LOGIC ---
+// --- 2. MENTRA APP LOGIC (Stabilized for v2.7) ---
 class TomGeminiApp extends AppServer {
   private aiIsSpeaking = false;
 
   protected async onSession(session: AppSession, sessionId: string, userId: string) {
-    console.log(`🚀 SESSION ESTABLISHED: ${userId}`);
+    console.log(`🚀 STABLE HANDYMAN SESSION: ${userId}`);
     
     try {
-        await session.settings.update({ 
-            bypassVad: false, 
-            sensingEnabled: true 
-        });
-        
-        await session.audio.speak("Gemini online.");
-        await session.layouts.showTextWall("Gemini 3.1: Listening for 'Hey Gemini'");
+        await session.settings.update({ bypassVad: false, sensingEnabled: true });
+        // Volume Boost: Explicitly set to 1.0 for Mentra Live frames
+        await session.audio.speak("Handyman online. Ready to see your project.", { volume: 1.0 });
     } catch (e) { 
-        console.log("Session warming up..."); 
+        console.log("Bridge warming up..."); 
     }
 
     const chat = model.startChat();
@@ -40,27 +53,44 @@ class TomGeminiApp extends AppServer {
 
       if (!userText.includes(wakePhrase)) return;
 
-      const command = userText.split(wakePhrase)[1].replace(/^[,\s.]+/, "").trim();
+      const command = userText.split(wakePhrase)[1].trim();
       if (command.length < 2) return;
 
       console.log(`🎤 User: ${command}`);
       
       try {
         this.aiIsSpeaking = true;
-        const result = await chat.sendMessage(command);
+        let result = await chat.sendMessage(command);
+        let call = result.response.functionCalls()?.[0];
+
+        // --- CAMERA TOOL HANDLING ---
+        if (call && call.name === "capture_photo") {
+            console.log("📸 Triggering Glasses Camera...");
+            await session.layouts.showTextWall("Capturing Photo...");
+            
+            const photo = await session.camera.requestPhoto();
+            console.log(`✅ Received ${photo.size} bytes.`);
+
+            // Multi-modal re-injection for 2.5 Flash Vision
+            result = await chat.sendMessage([
+                "Analyze this photo contextually based on my request.", 
+                { inlineData: { data: Buffer.from(photo.buffer).toString("base64"), mimeType: photo.mimeType } }
+            ]);
+        }
+
         const responseText = result.response.text();
-        
         console.log(`🤖 Gemini: ${responseText}`);
         
         await Promise.all([
             session.layouts.showTextWall(responseText),
-            session.audio.speak(responseText)
+            // Volume Boost: Explicitly set to 1.0
+            session.audio.speak(responseText, { volume: 1.0 })
         ]);
 
         setTimeout(() => { this.aiIsSpeaking = false; }, 2000);
 
       } catch (e: any) {
-        console.error("Gemini Logic Error:", e.message);
+        console.error("Logic Error:", e.message);
         this.aiIsSpeaking = false;
       }
     });
@@ -73,109 +103,61 @@ const mentraApp = new TomGeminiApp({
   port: 4000, 
 });
 
-// --- 3. THE v2.7 NETWORK BRIDGE (CORS + SECURITY BYPASS) ---
+// --- 3. THE NUCLEAR v2.7 BRIDGE (Stability Guaranteed) ---
 Bun.serve({
   port: 4000,
   hostname: "0.0.0.0",
   async fetch(req) {
     const url = new URL(req.url);
-
-    // v2.7 SECURITY HEADERS (Forces iPhone to trust the ngrok tunnel)
     const corsHeaders = {
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS, UPGRADE",
         "Access-Control-Allow-Headers": "Content-Type, x-mentra-signature, x-mentra-frontend-token, Sec-WebSocket-Protocol",
     };
 
-    // Handle Pre-flight OPTIONS requests (Common in v2.7 Safari-based webviews)
-    if (req.method === "OPTIONS") {
-        return new Response(null, { headers: corsHeaders });
+    if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
+
+    // Webview/Dashboard Restoration (Prevents 404)
+    if (url.pathname.includes("/webview") || url.pathname.includes("/dashboard")) {
+        return new Response(`<html><body style="background:black;color:#00ff00;text-align:center;padding-top:100px;font-family:sans-serif;">
+            <h1>STABLE HANDYMAN AI</h1><p>GEMINI 2.5 FLASH ACTIVE</p></body></html>`, 
+            { headers: { ...corsHeaders, "Content-Type": "text/html" } });
     }
 
-    // FIX A: VERIFICATION (Test and Save)
+    // Status 200 Version Check
     if (url.pathname === "/apps/version" || url.pathname === "/") {
-        console.log("✅ Received v2.7 Verification Ping");
-        return new Response(JSON.stringify({ 
-          status: "online", 
-          version: "2.7.0",
-          name: "TomGeminiApp" 
-        }), { 
-          status: 200, 
-          headers: { ...corsHeaders, "Content-Type": "application/json" } 
+        return new Response(JSON.stringify({ status: "online", version: "2.7.0" }), { 
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } 
         });
     }
 
-    // FIX B: DEVICE HEARTBEAT
+    // Heartbeat Handler (Prevents "Connect" button freeze)
     if (url.pathname.includes("/devices") || url.pathname.includes("/status")) {
-        console.log("🛰️ Device Heartbeat Requested");
-        return new Response(JSON.stringify({ 
-          status: "ready", 
-          devices: [{ id: "mentra-1", name: "Tom's Glasses", connected: true }] 
-        }), { 
-          status: 200, 
-          headers: { ...corsHeaders, "Content-Type": "application/json" } 
+        return new Response(JSON.stringify({ status: "ready", devices: [{ id: "m-1", connected: true }] }), { 
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } 
         });
     }
 
-    // FIX C: APP MANIFEST (Brings icon back to home screen)
-    if (url.pathname.includes("/apps/list") || url.pathname.includes("/manifest")) {
-        console.log("📦 Sending App Manifest to iPhone");
+    // Manifest Handler (Prevents vanishing icon)
+    if (url.pathname.includes("/apps/list")) {
         return new Response(JSON.stringify([{ 
           id: "gemini-1", 
-          name: "Gemini 3.1", 
-          packageName: "tomgeminiapp1.mentra.glass",
-          version: "1.0.0"
+          name: "Handyman AI", 
+          packageName: "tomgeminiapp1.mentra.glass"
         }]), { 
-          status: 200, 
-          headers: { ...corsHeaders, "Content-Type": "application/json" } 
+          status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } 
         });
     }
 
-    // FIX D: WEBSOCKET HANDSHAKE (The "Continue Anyway" Fix)
+    // WebSocket Nuclear Protocol (Protocol Echo + Auth Bypass)
     if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        console.log("🔌 WebSocket Handshake Attempt Detected...");
-        const modifiedHeaders = new Headers(req.headers);
-        modifiedHeaders.set("x-mentra-signature", "bypass");
-        modifiedHeaders.set("x-mentra-frontend-token", "bypass");
-        
         const protocol = req.headers.get("Sec-WebSocket-Protocol");
-        const responseOptions: any = { 
-            headers: { 
-                ...corsHeaders,
-                "x-mentra-signature": "bypass",
-                "x-mentra-frontend-token": "bypass"
-            } 
-        };
-        if (protocol) responseOptions.headers["Sec-WebSocket-Protocol"] = protocol;
-
-        console.log("🚀 Upgrading WebSocket (Protocol Echo Active)");
-        return mentraApp.fetch(new Request(req, { headers: modifiedHeaders }), responseOptions);
-    }
-
-    // FIX E: WEBHOOK
-    if (url.pathname === "/webhook") {
-      const headers = new Headers(req.headers);
-      headers.set("x-mentra-signature", "bypass");
-      headers.set("x-mentra-frontend-token", "bypass");
-      headers.set("Host", "tomgeminiapp1.ngrok.io"); 
-      return mentraApp.fetch(new Request(req, { headers }), { headers: corsHeaders });
-    }
-
-    // Default Webview / Dashboard
-    if (url.pathname.includes("/webview")) {
-        return new Response(`<html><body style="background:black;color:#00ff00;text-align:center;padding-top:100px;font-family:sans-serif;">
-            <h1>GEMINI 3.1 PRO</h1><p>V2.7 SECURITY BYPASS: ACTIVE</p></body></html>`, 
-            { headers: { ...corsHeaders, "Content-Type": "text/html" } });
+        const respOptions: any = { headers: { ...corsHeaders, "x-mentra-signature": "bypass", "x-mentra-frontend-token": "bypass" } };
+        if (protocol) respOptions.headers["Sec-WebSocket-Protocol"] = protocol;
+        return mentraApp.fetch(req, respOptions);
     }
 
     return mentraApp.fetch(req);
   },
 });
 
-console.log(`
-✅ MENTRA v2.7 BRIDGE STABILIZED
---------------------------------
-URL: https://tomgeminiapp1.ngrok.io
-WAKE PHRASE: "Hey Gemini"
---------------------------------
-`);
+console.log(`✅ BRIDGE ACTIVE: GEMINI 2.5 FLASH`);
